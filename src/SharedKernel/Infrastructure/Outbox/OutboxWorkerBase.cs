@@ -11,13 +11,26 @@ public abstract class OutboxWorkerBase(
     ILogger logger) : BackgroundService
 {
     private const int BatchSize = 20;
-    private static readonly TimeSpan PollingInterval = TimeSpan.FromSeconds(5);
+    protected virtual TimeSpan PollingInterval => TimeSpan.FromSeconds(5);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         while (!stoppingToken.IsCancellationRequested)
         {
-            var messages = await outboxRepository.GetUnprocessedAsync(BatchSize, stoppingToken);
+            IReadOnlyList<OutboxMessage> messages;
+            try
+            {
+                messages = await outboxRepository.GetUnprocessedAsync(BatchSize, stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Failed to poll outbox messages");
+                messages = [];
+            }
 
             foreach (var message in messages)
             {
@@ -36,13 +49,27 @@ public abstract class OutboxWorkerBase(
 
                     await outboxRepository.MarkProcessedAsync(message.Id, stoppingToken);
                 }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    break;
+                }
                 catch (Exception ex)
                 {
                     logger.LogError(ex, "Failed to process outbox message {MessageId}", message.Id);
                 }
             }
 
-            await Task.Delay(PollingInterval, stoppingToken);
+            if (stoppingToken.IsCancellationRequested)
+                break;
+
+            try
+            {
+                await Task.Delay(PollingInterval, stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
         }
     }
 
